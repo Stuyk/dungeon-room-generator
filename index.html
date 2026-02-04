@@ -1,0 +1,778 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Master Dungeon Architect - 5e</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Courier+Prime:wght@400;700&display=swap');
+        /* Minimalist cyberpunk: hard edges, no shadows, black text, cyan accents */
+        :root {
+            --accent: #00eaff; /* neon cyan */
+            --bg: #ffffff;
+            --fg: #000000;
+        }
+        * { box-shadow: none !important; border-radius: 0 !important; }
+        body { font-family: 'Courier Prime', monospace; background-color: var(--bg); color: var(--fg); }
+        .map-container { background-color: var(--bg); position: relative; overflow: auto; border: 6px solid var(--fg); }
+        .handwritten { font-family: 'Courier Prime', monospace; }
+        canvas { display: block; margin: 0 auto; background-color: var(--bg); }
+        .control-panel { background-color: var(--bg); border: 3px solid var(--fg); padding: 12px; }
+        input, select, button { background-color: var(--bg) !important; color: var(--fg) !important; border: 2px solid var(--fg) !important; }
+        #generateBtn { background-color: var(--accent) !important; color: var(--fg) !important; border: 3px solid var(--fg) !important; font-weight: 800; text-transform: uppercase; }
+        #randomSeedBtn { background-color: var(--fg) !important; color: var(--bg) !important; border: 2px solid var(--fg) !important; font-weight: 700; }
+        #debugStats { font-weight:700; color:var(--fg); border-top:2px solid var(--fg); padding-top:8px; margin-top:8px; }
+        /* Remove any pre-existing shadows from utility classes just in case */
+        .shadow-2xl, .shadow-xl, .shadow { box-shadow: none !important; }
+        /* Ensure inputs and buttons have hard focus outlines (no blur/shadows)
+           for keyboard navigation and cyberpunk 'scanline' aesthetic */
+        input:focus, select:focus, button:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+    </style>
+</head>
+<body class="p-4 md:p-8">
+
+    <div class="max-w-7xl mx-auto">
+        <header class="mb-8 border-b-2 border-blue-900 pb-4 flex justify-between items-end">
+            <div>
+                <h1 class="text-4xl font-bold text-white">Master <span class="text-blue-500">Dungeon</span> Architect</h1>
+                <p class="text-gray-400 italic">Procedural 5e Delve Generator</p>
+            </div>
+            <div class="text-right hidden md:block">
+                <span class="text-xs text-gray-500 uppercase tracking-widest">System Version 2.0.4</span>
+            </div>
+        </header>
+
+        <div class="grid grid-cols-1 lg:grid-cols-4 gap-8">
+            <div class="lg:col-span-1 space-y-6 control-panel p-6 rounded-lg shadow-xl">
+
+
+                <div class="grid grid-cols-2 gap-4">
+    
+                    <div>
+                        <label class="block text-sm font-bold text-gray-300 mb-1">Grid Size</label>
+                        <select id="dungeonSize" class="w-full p-2 rounded">
+                            <option value="30">Small (30x30)</option>
+                            <option value="50" selected>Medium (50x50)</option>
+                            <option value="80">Large (80x80)</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-sm font-bold text-gray-300 mb-1">Fill Density (%)</label>
+                    <input id="density" type="range" min="10" max="90" value="45" class="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-500">
+                    <div class="flex justify-between text-xs text-gray-500 mt-1">
+                        <span>Sparse</span>
+                        <span>Cramped</span>
+                    </div>
+                </div>
+
+                <div class="mt-3">
+                    <label class="block text-sm font-bold text-gray-300 mb-1">Target Rooms</label>
+                    <input id="roomCount" type="range" min="1" max="50" value="12" class="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-500">
+                    <div class="flex justify-between items-center text-xs text-gray-500 mt-1">
+                        <span id="roomCountVal" class="font-bold">12</span>
+                        <span class="text-gray-500">Few</span>
+                        <span class="text-gray-500">Many</span>
+                    </div>
+                </div>
+
+                <div class="mt-3">
+                    <label class="block text-sm font-bold text-gray-300 mb-1">Seed</label>
+                    <div class="flex gap-2">
+                        <input id="seedInput" type="text" placeholder="leave blank for random" class="w-full p-2 rounded outline-none focus:ring-2 focus:ring-blue-500" />
+                        <button id="randomSeedBtn" class="bg-gray-700 text-white px-3 rounded">Randomize</button>
+                    </div>
+                </div>
+
+                <button id="generateBtn" class="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-4 px-4 rounded-lg transition-all shadow-lg hover:shadow-blue-500/20 active:scale-95">
+                    CONSTRUCT DUNGEON
+                </button>
+                <div id="debugStats" class="mt-3 text-xs text-gray-400"></div>
+            </div>
+
+            <div class="lg:col-span-3 space-y-8">
+                <div class="map-container shadow-2xl">
+                    <canvas id="dungeonCanvas"></canvas>
+                </div>
+
+
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const DATA = {
+            adj: ["Dread", "Shattered", "Frozen", "Obsidian", "Ancient", "Wailing", "Sunken", "Iron"],
+            noun: ["Vault", "Grip", "Reach", "Sanctum", "Crypt", "Lair", "Bastion", "Folly"]
+        };
+
+        const TILE_SIZE = 16;
+        const CELL = { WALL: 0, FLOOR: 1, DOOR: 2, CORRIDOR: 3 };
+
+        class DungeonGenerator {
+            /**
+             * Create a new DungeonGenerator.
+             * @param {number} width - grid width in tiles
+             * @param {number} height - grid height in tiles
+             * @param {number} densityGoal - desired fill density as a percentage (e.g., 45)
+             * @param {number} roomGoal - optional target number of rooms (set 0 to disable)
+             *
+             * Initializes an all-WALL grid, an empty room list, counters and an
+             * MST-path Set used to keep track of the final shortest-path tiles
+             * that should be rendered.
+             */
+            constructor(width, height, densityGoal, roomGoal = 0, rng = null) {
+                this.width = width;
+                this.height = height;
+                this.densityGoal = densityGoal / 100;
+                this.roomGoal = Math.max(0, Math.floor(roomGoal));
+                this.grid = Array(height).fill().map(() => Array(width).fill(CELL.WALL));
+                this.rooms = [];
+                this.totalFloorCells = 0;
+                // Set of "x,y" strings for MST shortest-path tiles (render-only)
+                this.mstPaths = new Set();
+                // RNG function: should return a uniform float in [0,1). Defaults to Math.random
+                this.rng = (rng && typeof rng === 'function') ? rng : Math.random;
+            }
+
+            /**
+             * High-level generation pipeline:
+             * 1) Seed an anchor room in the center
+             * 2) Repeatedly call `grow()` to add corridors/rooms until the desired
+             *    density or a max attempt limit is reached
+             * 3) Run `connectIslands()` to join any disconnected walkable components
+             * 4) Run `connectAllRooms()` to compute an MST over room centers and
+             *    carve minimal-cost shortest paths between them
+             *
+             * Records `lastAttempts` and `lastCarved` for debugging/telemetry.
+             */
+            generate() {
+                // 1. Start with a room in the center
+                const startW = 6, startH = 6;
+                this.addRoom(Math.floor(this.width/2 - 3), Math.floor(this.height/2 - 3), startW, startH);
+
+                let attempts = 0;
+                const maxAttempts = 10000;
+                this.lastAttempts = 0;
+
+                // 2. Main Growth Loop — try many growths until density goal, target rooms, or attempts spent
+                while (this.getDensity() < this.densityGoal && attempts < maxAttempts && (this.roomGoal <= 0 || this.rooms.length < this.roomGoal)) {
+                    const ok = this.grow();
+                    attempts++;
+                }
+                this.lastAttempts = attempts;
+
+                // 3. Ensure connectivity — stitch up any isolated components
+                this.connectIslands();
+
+                // 4. Connect all rooms via minimum-carve shortest paths (MST)
+                this.lastCarved = this.connectAllRooms();
+
+                // Build occupancy grid for easy external queries (true == filled)
+                this.occupancy = this.buildOccupancyGrid();
+            }
+
+            /**
+             * Returns current filled density as fraction of total tiles (0..1).
+             */
+            getDensity() {
+                return this.totalFloorCells / (this.width * this.height);
+            }
+
+            /**
+             * Attempt a single growth step.
+             * Picks a random existing floor/corridor tile as a seed, selects a
+             * random cardinal direction and then either:
+             *  - carve a straight corridor then try to place a room at its end
+             *  - or try to place a room immediately adjacent to the seed
+             *
+             * Returns true if a new room/corridor was added, false otherwise.
+             */
+            grow() {
+                // Find a random floor or corridor tile to grow from
+                const seeds = [];
+                for (let y = 1; y < this.height - 1; y++) {
+                    for (let x = 1; x < this.width - 1; x++) {
+                        if (this.grid[y][x] === CELL.FLOOR || this.grid[y][x] === CELL.CORRIDOR) {
+                            seeds.push({x, y});
+                        }
+                    }
+                }
+
+                if (seeds.length === 0) return false;
+                const seed = seeds[Math.floor(this.rng() * seeds.length)];
+                
+                const dirs = [[0,1], [0,-1], [1,0], [-1,0]];
+                const dir = dirs[Math.floor(this.rng() * dirs.length)];
+
+                // 60% chance to try corridor + room, else attempt to place a room directly adjacent
+                if (this.rng() < 0.6) {
+                    return this.tryBuildFeature(seed.x, seed.y, dir);
+                } else {
+                    // Try direct adjacent room (touching the seed)
+                    const rw = Math.floor(this.rng() * 6) + 4;
+                    const rh = Math.floor(this.rng() * 6) + 4;
+                    let rx = seed.x, ry = seed.y;
+                    if (dir[0] === 1) { rx = seed.x + 1; ry = seed.y - Math.floor(rh/2); }
+                    else if (dir[0] === -1) { rx = seed.x - rw; ry = seed.y - Math.floor(rh/2); }
+                    else if (dir[1] === 1) { ry = seed.y + 1; rx = seed.x - Math.floor(rw/2); }
+                    else if (dir[1] === -1) { ry = seed.y - rh; rx = seed.x - Math.floor(rw/2); }
+
+                    // allow the seed tile to be the connecting point
+                    if (this.canFitRoom(rx, ry, rw, rh, [{x: seed.x, y: seed.y}])) {
+                        this.addRoom(rx, ry, rw, rh);
+                        // mark shared boundary as corridor only if it's currently a wall (do not overwrite room floors)
+                        const dx = Math.max(0, Math.min(seed.x - rx, rw - 1));
+                        const dy = Math.max(0, Math.min(seed.y - ry, rh - 1));
+                        const doorX = rx + dx, doorY = ry + dy;
+                        if (this.grid[doorY][doorX] === CELL.WALL) {
+                            this.grid[doorY][doorX] = CELL.CORRIDOR;
+                            if (this.occupancy) this.occupancy[doorY][doorX] = true;
+                        }
+                        return true;
+                    }
+                    return false;
+                }
+            }
+
+            /**
+             * Attempt to carve a straight corridor of random length from the
+             * starting tile in `dir`, and place a room at the corridor's end.
+             * The corridor is only carved if the path is clear (WALL tiles).
+             * Returns true on success and false when the corridor or room
+             * placement is blocked.
+             */
+            tryBuildFeature(startX, startY, dir) {
+                const len = Math.floor(this.rng() * 5) + 3;
+                let curX = startX;
+                let curY = startY;
+
+                // Check corridor path is available (must be WALL)
+                for(let i = 1; i <= len; i++) {
+                    let tx = startX + (dir[0] * i);
+                    let ty = startY + (dir[1] * i);
+                    if (!this.isInBounds(tx, ty) || this.grid[ty][tx] !== CELL.WALL) return false;
+                }
+
+                // Carve corridor
+                for(let i = 1; i <= len; i++) {
+                    curX = startX + (dir[0] * i);
+                    curY = startY + (dir[1] * i);
+                    this.grid[curY][curX] = CELL.CORRIDOR;
+                    this.totalFloorCells++;
+                    if (this.occupancy) this.occupancy[curY][curX] = true;
+                }
+
+                // Try to place a room at the end (room size distribution)
+                const rw = Math.floor(this.rng() * 6) + 4;
+                const rh = Math.floor(this.rng() * 6) + 4;
+                
+                // Offset the room so the corridor enters it properly
+                let rx = curX, ry = curY;
+                if (dir[0] === 1) { ry -= Math.floor(rh/2); }
+                else if (dir[0] === -1) { rx -= rw; ry -= Math.floor(rh/2); }
+                else if (dir[1] === 1) { rx -= Math.floor(rw/2); }
+                else if (dir[1] === -1) { ry -= rh; rx -= Math.floor(rw/2); }
+
+                // allow the corridor end tile to be the connecting point
+                if (this.canFitRoom(rx, ry, rw, rh, [{x: curX, y: curY}])) {
+                    this.addRoom(rx, ry, rw, rh);
+                    // don't mark doors explicitly; keep corridor tile as connector
+                    return true;
+                } else {
+                    return false;
+                }
+            }
+
+            /**
+             * Check whether a rectangle (x,y,w,h) can be placed without
+             * intersecting existing non-wall tiles. `allowed` is an array of
+             * coordinate objects {x,y} that are permitted to be non-wall (for
+             * example the corridor end where the room will attach).
+             *
+             * Returns true if the interior and perimeter checks pass.
+             */
+            canFitRoom(x, y, w, h, allowed = []) {
+                if (!this.isInBounds(x, y) || !this.isInBounds(x + w - 1, y + h - 1)) return false;
+                const allowedSet = new Set(allowed.map(a => `${a.x},${a.y}`));
+
+                // Interior must be available or explicitly allowed
+                for (let ry = y; ry < y + h; ry++) {
+                    for (let rx = x; rx < x + w; rx++) {
+                        if (!this.isInBounds(rx, ry) || (this.grid[ry][rx] !== CELL.WALL && !allowedSet.has(`${rx},${ry}`))) return false;
+                    }
+                }
+
+                // Perimeter check: mostly walls, but allow the 'allowed' points to exist in the perimeter
+                for (let ry = y - 1; ry <= y + h; ry++) {
+                    for (let rx = x - 1; rx <= x + w; rx++) {
+                        if (!this.isInBounds(rx, ry)) return false;
+                        const key = `${rx},${ry}`;
+                        if (allowedSet.has(key)) continue;
+                        if (this.grid[ry][rx] !== CELL.WALL) return false;
+                    }
+                }
+                return true;
+            }
+
+            /**
+             * Carve a rectangular room into the grid (set tiles to FLOOR) and
+             * register the room in `this.rooms`. Updates `totalFloorCells` and
+             * stores the room center for later path calculations.
+             */
+            addRoom(x, y, w, h) {
+                for (let ry = y; ry < y + h; ry++) {
+                    for (let rx = x; rx < x + w; rx++) {
+                        this.grid[ry][rx] = CELL.FLOOR;
+                        this.totalFloorCells++;
+                        // keep occupancy map in sync if it exists
+                        if (this.occupancy) this.occupancy[ry][rx] = true;
+                    }
+                }
+                this.rooms.push({x, y, w, h, center: {x: x + Math.floor(w/2), y: y + Math.floor(h/2)}});
+                return true;
+            }
+
+            /**
+             * Build a 2D boolean occupancy grid matching `this.grid` shape.
+             * Each cell in the returned array is `true` when the corresponding
+             * grid tile is non-empty (FLOOR or CORRIDOR), otherwise `false`.
+             */
+            buildOccupancyGrid() {
+                const occ = Array(this.height).fill().map(() => Array(this.width).fill(false));
+                for (let y = 0; y < this.height; y++) {
+                    for (let x = 0; x < this.width; x++) {
+                        if (this.grid[y][x] !== CELL.WALL) occ[y][x] = true;
+                    }
+                }
+                return occ;
+            }
+
+            /**
+             * Return the current occupancy grid, building it if necessary. This
+             * is a convenience accessor for external code that needs a simple
+             * boolean map of filled squares.
+             */
+            getOccupancyGrid() {
+                if (!this.occupancy) this.occupancy = this.buildOccupancyGrid();
+                return this.occupancy;
+            }
+
+            /**
+             * Check whether (x,y) is inside the usable grid area (excludes the
+             * one-tile border to simplify perimeter checks elsewhere).
+             */
+            isInBounds(x, y) {
+                return x > 0 && y > 0 && x < this.width - 1 && y < this.height - 1;
+            }
+
+            /**
+             * Flood-fill the grid and return an array of connected components.
+             * Each component is an array of points {x,y} where the tile is
+             * walkable (FLOOR, CORRIDOR or DOOR). Used by `connectIslands()` to
+             * discover isolated regions.
+             */
+            findComponents() {
+                const visited = Array(this.height).fill().map(() => Array(this.width).fill(false));
+                const components = [];
+                const walkable = new Set([CELL.FLOOR, CELL.CORRIDOR, CELL.DOOR]);
+                for (let y=0; y<this.height; y++) {
+                    for (let x=0; x<this.width; x++) {
+                        if (visited[y][x]) continue;
+                        if (!walkable.has(this.grid[y][x])) continue;
+                        const queue = [{x,y}];
+                        visited[y][x] = true;
+                        const comp = [];
+                        while (queue.length) {
+                            const p = queue.shift();
+                            comp.push(p);
+                            const dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+                            for (const d of dirs) {
+                                const nx = p.x + d[0], ny = p.y + d[1];
+                                if (nx>=0 && ny>=0 && nx<this.width && ny<this.height && !visited[ny][nx] && walkable.has(this.grid[ny][nx])) {
+                                    visited[ny][nx] = true;
+                                    queue.push({x:nx,y:ny});
+                                }
+                            }
+                        }
+                        components.push(comp);
+                    }
+                }
+                return components;
+            }
+
+            /**
+             * Connect any isolated walkable components by finding the closest
+             * pair of tiles between the two largest components and carving a
+             * direct shortest-path between them (`carvePath`). This is a
+             * heuristic utility used before the MST pass to reduce obvious
+             * islands left by growth.
+             */
+            connectIslands() {
+                let comps = this.findComponents();
+                if (comps.length <= 1) return;
+                while (comps.length > 1) {
+                    comps.sort((a,b)=>b.length-a.length);
+                    const a = comps.shift();
+                    const b = comps.shift();
+                    let best = null, bestDist = Infinity;
+                    for (const p1 of a) {
+                        for (const p2 of b) {
+                            const d = Math.abs(p1.x - p2.x) + Math.abs(p1.y - p2.y);
+                            if (d < bestDist) { bestDist = d; best = {p1,p2}; }
+                        }
+                    }
+                    if (!best) break;
+                    this.carvePath(best.p1, best.p2);
+                    comps = this.findComponents();
+                }
+            }
+
+            /**
+             * Simple BFS-based shortest path that connects two points while
+             * avoiding carving through other rooms when possible. Used by the
+             * island-connection heuristic. This will not necessarily minimize
+             * walls carved — use `shortestPathBetweenPoints` for cost-aware
+             * routing used in the MST pass.
+             */
+            carvePath(a, b) {
+                const start = {x: a.x, y: a.y};
+                const target = {x: b.x, y: b.y};
+
+                const queue = [start];
+                const visited = Array(this.height).fill().map(() => Array(this.width).fill(false));
+                const parent = Array(this.height).fill().map(() => Array(this.width).fill(null));
+                visited[start.y][start.x] = true;
+
+                let found = false;
+                while (queue.length) {
+                    const p = queue.shift();
+                    if (p.x === target.x && p.y === target.y) { found = true; break; }
+                    const dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+                    for (const d of dirs) {
+                        const nx = p.x + d[0], ny = p.y + d[1];
+                        if (nx < 0 || ny < 0 || nx >= this.width || ny >= this.height) continue;
+                        if (visited[ny][nx]) continue;
+                        // don't walk through other room floors (but allow start/target if they are floors)
+                        if (this.grid[ny][nx] === CELL.FLOOR && !(nx === target.x && ny === target.y) && !(nx === start.x && ny === start.y)) continue;
+                        visited[ny][nx] = true;
+                        parent[ny][nx] = p;
+                        queue.push({x: nx, y: ny});
+                    }
+                }
+
+                if (!visited[target.y][target.x]) return;
+
+                // Reconstruct path from target -> start
+                let cur = target;
+                const path = [];
+                while (!(cur.x === start.x && cur.y === start.y)) {
+                    path.push(cur);
+                    cur = parent[cur.y][cur.x];
+                    if (!cur) break;
+                }
+
+                // Carve path, but don't overwrite existing room floor cells
+                for (const cell of path) {
+                    const cx = cell.x, cy = cell.y;
+                    if (this.grid[cy][cx] === CELL.WALL) {
+                        this.grid[cy][cx] = CELL.CORRIDOR;
+                        this.totalFloorCells++;
+                    }
+                    if (this.occupancy) this.occupancy[cy][cx] = true;
+                }
+            }
+
+            /**
+             * Compute a least-cost path between `start` and `target` using a
+             * Dijkstra-style search that minimizes walls carved and prefers
+             * straight paths with a small padding away from room edges.
+             * Returns an object {cost, path} where `path` is an array of {x,y}
+             * nodes from after the start up to the target.
+             */
+            shortestPathBetweenPoints(start, target) {
+                // Dijkstra-style search minimizing (walls to carve) + adjacency penalties + turn penalties
+                const dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+                const DIR_NONE = 4;
+                const wallCost = 5; // cost to carve through a wall
+                const adjacencyPenalty = 2; // penalty for cells adjacent to room floors (padding)
+                const turnPenalty = 1; // penalty for changing direction (encourage straight paths)
+
+                /** Small binary min-heap used by the pathfinder for efficient
+                 * priority queue operations. Provides `push` and `pop`.
+                 */
+                class MinHeap {
+                    constructor(){ this.data = []; }
+                    push(n){ this.data.push(n); let i=this.data.length-1; while(i>0){ let p=Math.floor((i-1)/2); if(this.data[p].cost<=this.data[i].cost) break; [this.data[p],this.data[i]]=[this.data[i],this.data[p]]; i=p; } }
+                    pop(){ if(!this.data.length) return null; const r=this.data[0]; const last=this.data.pop(); if(this.data.length){ this.data[0]=last; let i=0; while(true){ let l=2*i+1, rI=2*i+2, s=i; if(l<this.data.length && this.data[l].cost < this.data[s].cost) s=l; if(rI<this.data.length && this.data[rI].cost < this.data[s].cost) s=rI; if(s===i) break; [this.data[i],this.data[s]]=[this.data[s],this.data[i]]; i=s; } } return r; }
+                }
+
+                const dist = Array(this.height).fill().map(()=>Array(this.width).fill().map(()=>Array(5).fill(Infinity)));
+                const parent = Array(this.height).fill().map(()=>Array(this.width).fill().map(()=>Array(5).fill(null)));
+                const heap = new MinHeap();
+                dist[start.y][start.x][DIR_NONE] = 0;
+                heap.push({x:start.x,y:start.y,dir:DIR_NONE,cost:0});
+
+                function adjacentToRoom(grid, x, y) {
+                    for (const d of dirs) {
+                        const nx = x + d[0], ny = y + d[1];
+                        if (nx<0||ny<0||nx>=grid[0].length||ny>=grid.length) continue;
+                        if (grid[ny][nx] === CELL.FLOOR) return true;
+                    }
+                    return false;
+                }
+
+                while(true){
+                    const node = heap.pop(); if(!node) break;
+                    const {x,y,dir,cost} = node;
+                    if (cost !== dist[y][x][dir]) continue;
+                    if (x === target.x && y === target.y) break;
+                    for (let di=0; di<dirs.length; di++){
+                        const d = dirs[di];
+                        const nx = x + d[0], ny = y + d[1];
+                        if (nx<0||ny<0||nx>=this.width||ny>=this.height) continue;
+                        let w = (this.grid[ny][nx] === CELL.WALL) ? wallCost : 0;
+                        // adjacency penalty (avoid hugging room floors) but allow start/target cells
+                        if (!(nx === target.x && ny === target.y) && !(nx === start.x && ny === start.y)) {
+                            if (adjacentToRoom(this.grid, nx, ny)) w += adjacencyPenalty;
+                        }
+                        // turn penalty
+                        if (dir !== DIR_NONE && dir !== di) w += turnPenalty;
+                        const ndir = di;
+                        if (cost + w < dist[ny][nx][ndir]){
+                            dist[ny][nx][ndir] = cost + w;
+                            parent[ny][nx][ndir] = {x,y,dir};
+                            heap.push({x:nx,y:ny,dir:ndir,cost:dist[ny][nx][ndir]});
+                        }
+                    }
+                }
+
+                // pick best dir at target
+                let bestCost = Infinity, bestDir = -1;
+                for (let d=0; d<5; d++) if (dist[target.y][target.x][d] < bestCost) { bestCost = dist[target.y][target.x][d]; bestDir = d; }
+                if (!isFinite(bestCost)) return {cost: Infinity, path: null};
+
+                // reconstruct path
+                const path = [];
+                let cur = {x: target.x, y: target.y, dir: bestDir};
+                while (!(cur.x === start.x && cur.y === start.y && cur.dir === DIR_NONE)){
+                    path.push({x: cur.x, y: cur.y});
+                    const p = parent[cur.y][cur.x][cur.dir];
+                    if (!p) break;
+                    cur = p;
+                }
+                path.reverse();
+                return {cost: bestCost, path};
+            }
+
+            /**
+             * Connects all rooms by computing pairwise least-cost paths between
+             * room centers (using `shortestPathBetweenPoints`), then running a
+             * Minimum Spanning Tree (Prim) over the rooms to select a small set
+             * of edges to carve. This minimizes the total walls carved while
+             * ensuring every room has a path to every other via the MST.
+             *
+             * Returns the number of tiles carved by the MST.
+             */
+            connectAllRooms() {
+                const n = this.rooms.length;
+                if (n <= 1) return 0;
+                // Precompute pairwise paths and costs
+                const costs = Array(n).fill().map(()=>Array(n).fill(Infinity));
+                const paths = Array(n).fill().map(()=>Array(n).fill(null));
+                for (let i = 0; i < n; i++) {
+                    for (let j = i+1; j < n; j++) {
+                        const a = this.rooms[i].center;
+                        const b = this.rooms[j].center;
+                        const sp = this.shortestPathBetweenPoints(a,b);
+                        costs[i][j] = costs[j][i] = sp.cost;
+                        paths[i][j] = paths[j][i] = sp.path;
+                    }
+                }
+                // Prim's MST
+                const used = Array(n).fill(false);
+                const minCost = Array(n).fill(Infinity);
+                const parent = Array(n).fill(-1);
+                minCost[0] = 0;
+                let totalCarved = 0;
+                for (let iter=0; iter<n; iter++) {
+                    let u = -1;
+                    for (let i=0;i<n;i++) if (!used[i] && (u===-1 || minCost[i]<minCost[u])) u=i;
+                    if (u === -1 || !isFinite(minCost[u])) break;
+                    used[u] = true;
+                    if (parent[u] !== -1) {
+                        const path = paths[u][parent[u]];
+                        if (path && path.length) {
+                            totalCarved += this.carveFromPath(path);
+                        }
+                    }
+                    for (let v=0; v<n; v++) {
+                        if (used[v]) continue;
+                        if (costs[u][v] < minCost[v]) {
+                            minCost[v] = costs[u][v];
+                            parent[v] = u;
+                        }
+                    }
+                }
+                return totalCarved;
+            }
+
+            /**
+             * Given a path (array of {x,y}), mark those tiles as MST path tiles
+             * and carve WALL tiles into CORRIDOR tiles where necessary.
+             * Returns the number of newly carved tiles (i.e., WALL -> CORRIDOR).
+             */
+            carveFromPath(path) {
+                let carved = 0;
+                for (const p of path) {
+                    const x=p.x,y=p.y;
+                    // Ensure this path tile is recorded for rendering (even if it already existed)
+                    this.mstPaths.add(`${x},${y}`);
+                    if (this.grid[y][x] === CELL.WALL) {
+                        this.grid[y][x] = CELL.CORRIDOR;
+                        this.totalFloorCells++;
+                        carved++;
+                    }
+                    // Keep occupancy map in sync if present
+                    if (this.occupancy) this.occupancy[y][x] = true;
+                }
+                return carved;
+            }
+        }
+
+        const canvas = document.getElementById('dungeonCanvas');
+        const ctx = canvas.getContext('2d');
+
+        /**
+         * UI entry-point invoked by the Generate button (and on load).
+         * Reads UI controls, creates a `DungeonGenerator` with the requested
+         * size and density and runs the generation pipeline, then draws the
+         * resulting map and updates the room manifest and debug stats.
+         */
+        function generateDungeon() {
+            const size = parseInt(document.getElementById('dungeonSize').value);
+            const density = parseInt(document.getElementById('density').value);
+            const targetRooms = parseInt(document.getElementById('roomCount').value);
+            
+            // Seed & RNG: use provided seed or pick a random one and expose it
+            let seedVal = null;
+            if (seedInput && seedInput.value) {
+                seedVal = Number(seedInput.value) >>> 0;
+            } else {
+                seedVal = Math.floor(Math.random() * 4294967296) >>> 0;
+                if (seedInput) seedInput.value = seedVal;
+            }
+            const rng = mulberry32(seedVal);
+
+            // Name Gen (unused — kept deterministic for reproducibility)
+            const name = `${DATA.adj[Math.floor(rng()*DATA.adj.length)]} ${DATA.noun[Math.floor(rng()*DATA.noun.length)]}`;
+
+            const dg = new DungeonGenerator(size, size, density, targetRooms, rng);
+            dg.generate();
+
+            drawMap(dg);
+
+            const stats = document.getElementById('debugStats');
+            stats.innerText = `Seed: ${seedVal} | Density: ${(dg.getDensity()*100).toFixed(1)}% | Rooms: ${dg.rooms.length}/${dg.roomGoal || 'auto'} | Attempts: ${dg.lastAttempts} | Carved: ${dg.lastCarved || 0} | MST tiles: ${dg.mstPaths ? dg.mstPaths.size : 0}`;
+        }
+
+        /**
+         * Render the dungeon to the canvas. Purposefully renders only two
+         * tile types for clarity: room floors (CELL.FLOOR) and the MST
+         * shortest-path tiles tracked in `dg.mstPaths`. All other tiles are
+         * kept black to focus on rooms and direct inter-room connections.
+         */
+        function drawMap(dg) {
+            canvas.width = dg.width * TILE_SIZE;
+            canvas.height = dg.height * TILE_SIZE;
+
+            // White blueprint background
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Faint grid lines for blueprint feel
+            ctx.strokeStyle = "rgba(0,0,0,0.06)";
+            ctx.lineWidth = 1;
+            for(let i=0; i<=canvas.width; i+=TILE_SIZE) {
+                ctx.beginPath(); ctx.moveTo(i + 0.5, 0); ctx.lineTo(i + 0.5, canvas.height); ctx.stroke();
+            }
+            for(let i=0; i<=canvas.height; i+=TILE_SIZE) {
+                ctx.beginPath(); ctx.moveTo(0, i + 0.5); ctx.lineTo(canvas.width, i + 0.5); ctx.stroke();
+            }
+
+                // Draw only room floors (black) and MST shortest-path tiles (neon cyan)
+            for (let y = 0; y < dg.height; y++) {
+                for (let x = 0; x < dg.width; x++) {
+                    const cell = dg.grid[y][x];
+                    const key = `${x},${y}`;
+                    if (cell === CELL.FLOOR) {
+                        ctx.fillStyle = "#000000";
+                        ctx.fillRect(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+                    } else if (dg.mstPaths && dg.mstPaths.has(key)) {
+                        ctx.fillStyle = "#00eaff"; // neon cyan
+                        ctx.fillRect(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+                    }
+                }
+            }
+
+            // Strong blueprint border (hard edge)
+            ctx.strokeStyle = "#000000";
+            ctx.lineWidth = 2;
+            ctx.strokeRect(0.5, 0.5, canvas.width-1, canvas.height-1);
+        }
+
+
+
+        // Debounce helper to avoid excessive regenerations while dragging sliders
+        function debounce(fn, wait) {
+            let t = null;
+            return function(...args) { clearTimeout(t); t = setTimeout(() => fn.apply(this, args), wait); };
+        }
+
+        // PRNG helper: produce a deterministic RNG function from a 32-bit seed
+        function mulberry32(a) {
+            return function() {
+                a |= 0; a = (a + 0x6D2B79F5) | 0;
+                var t = Math.imul(a ^ (a >>> 15), 1 | a);
+                t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+                return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+            }
+        }
+
+        // Room count slider label sync and faster auto-generate (30ms debounce)
+        const roomSlider = document.getElementById('roomCount');
+        const roomLabel = document.getElementById('roomCountVal');
+        const densitySlider = document.getElementById('density');
+        const sizeSelect = document.getElementById('dungeonSize');
+        const seedInput = document.getElementById('seedInput');
+        const randomSeedBtn = document.getElementById('randomSeedBtn');
+        const autoGenerate = debounce(generateDungeon, 30);
+
+        if (roomSlider && roomLabel) {
+            roomLabel.innerText = roomSlider.value;
+            roomSlider.addEventListener('input', (e) => { roomLabel.innerText = e.target.value; autoGenerate(); });
+            // Ensure immediate generation when user releases the slider (no perceptible lag)
+            roomSlider.addEventListener('change', generateDungeon);
+            roomSlider.addEventListener('mouseup', generateDungeon);
+            roomSlider.addEventListener('touchend', generateDungeon);
+        }
+
+        if (densitySlider) {
+            densitySlider.addEventListener('input', autoGenerate);
+            densitySlider.addEventListener('change', generateDungeon);
+            densitySlider.addEventListener('mouseup', generateDungeon);
+            densitySlider.addEventListener('touchend', generateDungeon);
+        }
+        if (sizeSelect) sizeSelect.addEventListener('change', (e) => { generateDungeon(); });
+
+        // Seed controls: randomize and auto-generate when user changes input
+        if (randomSeedBtn) randomSeedBtn.addEventListener('click', () => { const s = Math.floor(Math.random()*4294967296); seedInput.value = s; generateDungeon(); });
+        if (seedInput) seedInput.addEventListener('change', debounce(generateDungeon, 50));
+
+        document.getElementById('generateBtn').addEventListener('click', generateDungeon);
+        window.onload = generateDungeon;
+    </script>
+</body>
+</html>
